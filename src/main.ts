@@ -1,7 +1,7 @@
 import { App, Menu, MenuItem, Modal, Notice, Plugin, Setting, normalizePath } from 'obsidian';
 import { DEFAULT_SETTINGS, WebClipperSettings } from './types';
 import { fetchAndParsePage } from './parser';
-import { ClipModal } from './clip-modal';
+import { ClipModal, DuplicateWarningModal } from './clip-modal';
 import { WebClipperSettingTab } from './settings-tab';
 import { applyTemplate, findMatchingTemplate, generateNoteContent } from './template';
 
@@ -132,6 +132,28 @@ export default class WebClipperPlugin extends Plugin {
 	}
 
 	async clipUrl(url: string) {
+		const duplicate = this.findDuplicateInVault(url);
+		if (duplicate) {
+			new DuplicateWarningModal(this.app, duplicate, () => this.doClip(url)).open();
+			return;
+		}
+		await this.doClip(url);
+	}
+
+	private findDuplicateInVault(url: string): string | null {
+		const files = this.app.vault.getMarkdownFiles();
+		for (const file of files) {
+			const cache = this.app.metadataCache.getFileCache(file);
+			if (!cache?.frontmatter) continue;
+			const noteUrl: unknown = cache.frontmatter.source ?? cache.frontmatter.url;
+			if (typeof noteUrl === 'string' && noteUrl === url) {
+				return file.path;
+			}
+		}
+		return null;
+	}
+
+	private async doClip(url: string) {
 		try {
 			new Notice('Web Clipper: Fetching page...');
 			const page = await fetchAndParsePage(url);

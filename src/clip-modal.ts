@@ -16,6 +16,51 @@ import {
 import { ClipTemplate, ClippedPage, WebClipperSettings } from './types';
 import { applyTemplate, generateNoteContent, findMatchingTemplate } from './template';
 
+export class DuplicateWarningModal extends Modal {
+	private existingPath: string;
+	private onContinue: () => void;
+
+	constructor(app: App, existingPath: string, onContinue: () => void) {
+		super(app);
+		this.existingPath = existingPath;
+		this.onContinue = onContinue;
+	}
+
+	onOpen() {
+		const { contentEl, titleEl } = this;
+		contentEl.addClass('web-clipper-duplicate-modal');
+
+		titleEl.setText('Duplicate URL');
+
+		const warning = contentEl.createDiv({ cls: 'web-clipper-duplicate-warning' });
+		warning.createEl('p', {
+			text: 'A note with this URL has already been clipped:',
+		});
+		warning.createEl('p', {
+			text: this.existingPath,
+			cls: 'web-clipper-duplicate-path',
+		});
+
+		new Setting(contentEl)
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText('Cancel');
+				btn.onClick(() => this.close());
+			})
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText('Continue anyway');
+				btn.setWarning();
+				btn.onClick(() => {
+					this.close();
+					this.onContinue();
+				});
+			});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 export class ClipModal extends Modal {
 	private page: ClippedPage;
 	private settings: WebClipperSettings;

@@ -240,6 +240,30 @@
 	background: var(--background-secondary);
 }
 
+/* =========================================
+ * Duplicate Warning Modal
+ * ========================================= */
+
+.web-clipper-duplicate-modal {
+	padding: var(--size-4-4);
+}
+
+.web-clipper-duplicate-warning p {
+	margin: 0 0 var(--size-4-2);
+	color: var(--text-normal);
+}
+
+.web-clipper-duplicate-path {
+	font-family: var(--font-monospace-theme);
+	font-size: var(--font-ui-small);
+	color: var(--text-error);
+	word-break: break-all;
+	padding: var(--size-4-2) var(--size-4-3);
+	background: var(--background-modifier-error);
+	border-radius: var(--radius-s);
+	margin-bottom: var(--size-4-4) !important;
+}
+
 /* Mobile adjustments */
 .is-mobile .web-clipper-modal {
 	padding: var(--size-4-3);
