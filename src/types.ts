@@ -34,6 +34,8 @@ export interface WebClipperSettings {
 	showPreview: boolean;
 	previewBeforeSave: boolean;
 	openNoteAfterSave: boolean;
+	saveHtmlSnapshot: boolean;
+	savePdfSnapshot: boolean;
 }
 
 export const DEFAULT_TEMPLATE: ClipTemplate = {
@@ -62,6 +64,8 @@ export const DEFAULT_SETTINGS: WebClipperSettings = {
 	showPreview: true,
 	previewBeforeSave: true,
 	openNoteAfterSave: true,
+	saveHtmlSnapshot: false,
+	savePdfSnapshot: false,
 };
 
 export const TEMPLATE_VARIABLES = [

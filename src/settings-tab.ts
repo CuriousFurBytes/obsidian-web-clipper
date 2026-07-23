@@ -115,6 +115,31 @@ export class WebClipperSettingTab extends PluginSettingTab {
 				});
 			});
 
+		// Snapshots section
+		containerEl.createEl('h3', { text: 'Snapshots' });
+
+		new Setting(containerEl)
+			.setName('Save HTML snapshot')
+			.setDesc('Also save the original page HTML next to the clipped note, preserving it for historic reference.')
+			.addToggle((toggle) => {
+				toggle.setValue(this.plugin.settings.saveHtmlSnapshot);
+				toggle.onChange(async (value: boolean) => {
+					this.plugin.settings.saveHtmlSnapshot = value;
+					await this.plugin.saveSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName('Save PDF snapshot')
+			.setDesc('Also render the page to a PDF next to the clipped note. Desktop only — skipped on mobile.')
+			.addToggle((toggle) => {
+				toggle.setValue(this.plugin.settings.savePdfSnapshot);
+				toggle.onChange(async (value: boolean) => {
+					this.plugin.settings.savePdfSnapshot = value;
+					await this.plugin.saveSettings();
+				});
+			});
+
 		// Templates section
 		containerEl.createEl('h3', { text: 'Templates' });
 

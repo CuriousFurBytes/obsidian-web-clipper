@@ -1,10 +1,69 @@
-import { requestUrl } from 'obsidian';
+import { requestUrl, RequestUrlResponse } from 'obsidian';
 import { ClippedPage } from './types';
+import {
+	BROWSER_HEADERS,
+	getCharsetFromContentType,
+	getCharsetFromHtml,
+	httpErrorMessage,
+} from './fetch-utils';
 
 export async function fetchAndParsePage(url: string): Promise<ClippedPage> {
-	const response = await requestUrl({ url });
-	const html = response.text;
+	const html = await fetchHtml(url);
 	return parseHtml(html, url);
+}
+
+async function fetchHtml(url: string): Promise<string> {
+	let response = await requestUrl({ url, headers: BROWSER_HEADERS, throw: false });
+
+	// A few sites reject a spoofed browser UA but accept the default one,
+	// so retry once without custom headers before giving up.
+	if (response.status >= 400) {
+		const fallback = await requestUrl({ url, throw: false });
+		if (fallback.status < 400) {
+			response = fallback;
+		}
+	}
+
+	if (response.status >= 400) {
+		throw new Error(httpErrorMessage(response.status));
+	}
+
+	return decodeResponse(response);
+}
+
+// Decode the response body honoring the page's declared charset.
+// requestUrl's .text always decodes as UTF-8, which garbles pages served
+// as ISO-8859-1, Shift_JIS, GBK, etc.
+function decodeResponse(response: RequestUrlResponse): string {
+	const contentType = getHeader(response.headers, 'content-type');
+	let charset = getCharsetFromContentType(contentType);
+
+	if (!charset) {
+		// Sniff <meta charset=...> from the first chunk of the document
+		const head = new TextDecoder('utf-8', { fatal: false }).decode(
+			response.arrayBuffer.slice(0, 4096)
+		);
+		charset = getCharsetFromHtml(head);
+	}
+
+	if (charset && !/^utf-?8$/i.test(charset)) {
+		try {
+			return new TextDecoder(charset).decode(response.arrayBuffer);
+		} catch {
+			// Unknown/unsupported charset — fall through to default decoding
+		}
+	}
+
+	return response.text;
+}
+
+function getHeader(headers: Record<string, string>, name: string): string {
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === name.toLowerCase()) {
+			return headers[key];
+		}
+	}
+	return '';
 }
 
 export function parseHtml(html: string, url: string): ClippedPage {

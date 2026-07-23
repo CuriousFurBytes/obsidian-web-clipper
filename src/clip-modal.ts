@@ -15,6 +15,7 @@ import {
 } from 'obsidian';
 import { ClipTemplate, ClippedPage, WebClipperSettings } from './types';
 import { applyTemplate, generateNoteContent, findMatchingTemplate } from './template';
+import { saveSnapshots } from './snapshot';
 
 export class ClipModal extends Modal {
 	private page: ClippedPage;
@@ -211,6 +212,7 @@ export class ClipModal extends Modal {
 					// Open preview/confirmation modal
 					new ClipPreviewModal(
 						this.app,
+						this.page,
 						this.frontmatter,
 						this.bodyContent,
 						this.folder,
@@ -253,6 +255,7 @@ export class ClipModal extends Modal {
 }
 
 class ClipPreviewModal extends Modal {
+	private page: ClippedPage;
 	private frontmatter: Record<string, string>;
 	private bodyContent: string;
 	private folder: string;
@@ -263,6 +266,7 @@ class ClipPreviewModal extends Modal {
 
 	constructor(
 		app: App,
+		page: ClippedPage,
 		frontmatter: Record<string, string>,
 		bodyContent: string,
 		folder: string,
@@ -271,6 +275,7 @@ class ClipPreviewModal extends Modal {
 		onSave: (settings: WebClipperSettings) => void
 	) {
 		super(app);
+		this.page = page;
 		this.frontmatter = frontmatter;
 		this.bodyContent = bodyContent;
 		this.folder = folder;
@@ -341,6 +346,8 @@ class ClipPreviewModal extends Modal {
 			}
 
 			const file = await this.app.vault.create(finalPath, content);
+
+			await saveSnapshots(this.app, this.settings, this.page, folderPath, file.basename);
 
 			if (this.settings.showNotification) {
 				new Notice(`Clipped: ${file.basename}`);

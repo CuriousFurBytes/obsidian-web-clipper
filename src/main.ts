@@ -4,6 +4,7 @@ import { fetchAndParsePage } from './parser';
 import { ClipModal } from './clip-modal';
 import { WebClipperSettingTab } from './settings-tab';
 import { applyTemplate, findMatchingTemplate, generateNoteContent } from './template';
+import { saveSnapshots } from './snapshot';
 
 export default class WebClipperPlugin extends Plugin {
 	settings: WebClipperSettings = DEFAULT_SETTINGS;
@@ -183,6 +184,8 @@ export default class WebClipperPlugin extends Plugin {
 		}
 
 		const file = await this.app.vault.create(finalPath, content);
+
+		await saveSnapshots(this.app, this.settings, page, folderPath, file.basename);
 
 		if (this.settings.showNotification) {
 			new Notice(`Clipped: ${file.basename}`);
