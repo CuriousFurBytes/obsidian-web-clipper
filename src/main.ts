@@ -5,6 +5,10 @@ import { ClipModal } from './clip-modal';
 import { WebClipperSettingTab } from './settings-tab';
 import { applyTemplate, findMatchingTemplate, generateNoteContent } from './template';
 import { saveSnapshots } from './snapshot';
+import { FetchError } from './fetch-utils';
+import { findExistingClip } from './duplicates';
+
+const MAX_QUEUE_ATTEMPTS = 5;
 
 export default class WebClipperPlugin extends Plugin {
 	settings: WebClipperSettings = DEFAULT_SETTINGS;
@@ -128,6 +132,41 @@ export default class WebClipperPlugin extends Plugin {
 			}
 		});
 
+		// Add command to retry queued clips
+		this.addCommand({
+			id: 'retry-queued-clips',
+			name: 'Retry queued clips',
+			callback: async () => {
+				if (this.settings.clipQueue.length === 0) {
+					new Notice('Web Clipper: No queued clips');
+					return;
+				}
+				await this.processClipQueue();
+			},
+		});
+
+		// Add command to clear the clip queue
+		this.addCommand({
+			id: 'clear-clip-queue',
+			name: 'Clear clip queue',
+			callback: async () => {
+				const count = this.settings.clipQueue.length;
+				this.settings.clipQueue = [];
+				await this.saveSettings();
+				new Notice(`Web Clipper: Cleared ${count} queued clip(s)`);
+			},
+		});
+
+		// Retry queued clips when connectivity returns...
+		this.registerDomEvent(window, 'online', () => {
+			void this.processClipQueue();
+		});
+
+		// ...and once on startup, after the vault is ready
+		this.app.workspace.onLayoutReady(() => {
+			void this.processClipQueue();
+		});
+
 		// Add settings tab
 		this.addSettingTab(new WebClipperSettingTab(this.app, this));
 	}
@@ -153,11 +192,78 @@ export default class WebClipperPlugin extends Plugin {
 			}
 		} catch (err) {
 			console.error('Web Clipper error:', err);
-			new Notice(`Web Clipper: Failed to fetch page — ${(err as Error).message}`);
+			if (err instanceof FetchError && err.retryable) {
+				await this.enqueueClip(url, err.message);
+				new Notice(`Web Clipper: ${err.message} Clip queued for retry.`);
+			} else {
+				new Notice(`Web Clipper: Failed to fetch page — ${(err as Error).message}`);
+			}
+		}
+	}
+
+	private async enqueueClip(url: string, error: string) {
+		const existing = this.settings.clipQueue.find(q => q.url === url);
+		if (existing) {
+			existing.lastError = error;
+		} else {
+			this.settings.clipQueue.push({
+				url,
+				addedAt: new Date().toISOString(),
+				attempts: 0,
+				lastError: error,
+			});
+		}
+		await this.saveSettings();
+	}
+
+	/**
+	 * Retry every queued clip. Successful and permanently-failed entries are
+	 * removed; retryable failures stay queued until MAX_QUEUE_ATTEMPTS.
+	 * Queued clips are always saved directly (no preview modal), since
+	 * retries happen in the background.
+	 */
+	async processClipQueue() {
+		if (this.settings.clipQueue.length === 0) return;
+
+		const queue = [...this.settings.clipQueue];
+		let saved = 0;
+
+		for (const item of queue) {
+			try {
+				const page = await fetchAndParsePage(item.url);
+				await this.quickSave(page);
+				this.settings.clipQueue = this.settings.clipQueue.filter(q => q.url !== item.url);
+				saved++;
+			} catch (err) {
+				item.attempts++;
+				item.lastError = (err as Error).message;
+				const retryable = err instanceof FetchError && err.retryable;
+				if (!retryable || item.attempts >= MAX_QUEUE_ATTEMPTS) {
+					this.settings.clipQueue = this.settings.clipQueue.filter(q => q.url !== item.url);
+					new Notice(`Web Clipper: Giving up on queued clip ${item.url} — ${item.lastError}`);
+				}
+			}
+		}
+
+		await this.saveSettings();
+
+		if (saved > 0) {
+			new Notice(`Web Clipper: Saved ${saved} queued clip(s)`);
 		}
 	}
 
 	private async quickSave(page: import('./types').ClippedPage) {
+		// Skip pages that were already clipped; open the existing note instead
+		const existing = findExistingClip(this.app, page.url);
+		if (existing) {
+			new Notice(`Web Clipper: Already clipped — ${existing.basename}`);
+			if (this.settings.openNoteAfterSave) {
+				const leaf = this.app.workspace.getLeaf(false);
+				await leaf.openFile(existing);
+			}
+			return;
+		}
+
 		const template = findMatchingTemplate(
 			page.url,
 			this.settings.templates,

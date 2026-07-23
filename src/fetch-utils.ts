@@ -12,6 +12,25 @@ export const BROWSER_HEADERS: Record<string, string> = {
 	'Accept-Language': 'en-US,en;q=0.9',
 };
 
+/**
+ * Error thrown by the fetch pipeline. `retryable` marks failures that are
+ * worth re-attempting later (network down, rate limit, server error) as
+ * opposed to permanent ones (blocked, not found).
+ */
+export class FetchError extends Error {
+	retryable: boolean;
+
+	constructor(message: string, retryable: boolean) {
+		super(message);
+		this.name = 'FetchError';
+		this.retryable = retryable;
+	}
+}
+
+export function isRetryableStatus(status: number): boolean {
+	return status === 408 || status === 429 || status >= 500;
+}
+
 export function httpErrorMessage(status: number): string {
 	switch (status) {
 		case 401:

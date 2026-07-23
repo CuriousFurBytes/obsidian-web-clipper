@@ -25,6 +25,13 @@ export interface ClippedPage {
 	rawHtml: string;
 }
 
+export interface QueuedClip {
+	url: string;
+	addedAt: string;
+	attempts: number;
+	lastError: string;
+}
+
 export interface WebClipperSettings {
 	defaultFolder: string;
 	templates: ClipTemplate[];
@@ -36,6 +43,7 @@ export interface WebClipperSettings {
 	openNoteAfterSave: boolean;
 	saveHtmlSnapshot: boolean;
 	savePdfSnapshot: boolean;
+	clipQueue: QueuedClip[];
 }
 
 export const DEFAULT_TEMPLATE: ClipTemplate = {
@@ -66,6 +74,7 @@ export const DEFAULT_SETTINGS: WebClipperSettings = {
 	openNoteAfterSave: true,
 	saveHtmlSnapshot: false,
 	savePdfSnapshot: false,
+	clipQueue: [],
 };
 
 export const TEMPLATE_VARIABLES = [

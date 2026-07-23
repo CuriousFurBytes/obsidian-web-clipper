@@ -1,10 +1,13 @@
 import { requestUrl, RequestUrlResponse } from 'obsidian';
 import { ClippedPage } from './types';
+import { Readability } from '@mozilla/readability';
 import {
 	BROWSER_HEADERS,
+	FetchError,
 	getCharsetFromContentType,
 	getCharsetFromHtml,
 	httpErrorMessage,
+	isRetryableStatus,
 } from './fetch-utils';
 
 export async function fetchAndParsePage(url: string): Promise<ClippedPage> {
@@ -13,19 +16,35 @@ export async function fetchAndParsePage(url: string): Promise<ClippedPage> {
 }
 
 async function fetchHtml(url: string): Promise<string> {
-	let response = await requestUrl({ url, headers: BROWSER_HEADERS, throw: false });
+	let response: RequestUrlResponse;
+	try {
+		response = await requestUrl({ url, headers: BROWSER_HEADERS, throw: false });
+	} catch (err) {
+		// requestUrl throws even with throw:false on network-level failures
+		throw new FetchError(
+			`Could not reach the site — ${(err as Error).message || 'network error'}`,
+			true
+		);
+	}
 
 	// A few sites reject a spoofed browser UA but accept the default one,
 	// so retry once without custom headers before giving up.
 	if (response.status >= 400) {
-		const fallback = await requestUrl({ url, throw: false });
-		if (fallback.status < 400) {
-			response = fallback;
+		try {
+			const fallback = await requestUrl({ url, throw: false });
+			if (fallback.status < 400) {
+				response = fallback;
+			}
+		} catch {
+			// keep the original response's status for the error below
 		}
 	}
 
 	if (response.status >= 400) {
-		throw new Error(httpErrorMessage(response.status));
+		throw new FetchError(
+			httpErrorMessage(response.status),
+			isRetryableStatus(response.status)
+		);
 	}
 
 	return decodeResponse(response);
@@ -68,32 +87,40 @@ function getHeader(headers: Record<string, string>, name: string): string {
 
 export function parseHtml(html: string, url: string): ClippedPage {
 	const doc = new DOMParser().parseFromString(html, 'text/html');
+	const article = runReadability(doc, url);
 
 	const title = getMetaContent(doc, 'og:title')
 		|| doc.querySelector('title')?.textContent?.trim()
+		|| article?.title
 		|| '';
 
 	const author = getMetaContent(doc, 'author')
 		|| getMetaContent(doc, 'article:author')
 		|| getMetaContent(doc, 'og:article:author')
 		|| doc.querySelector('[rel="author"]')?.textContent?.trim()
+		|| article?.byline
 		|| '';
 
 	const description = getMetaContent(doc, 'og:description')
 		|| getMetaContent(doc, 'description')
+		|| article?.excerpt
 		|| '';
 
 	const ogImage = getMetaContent(doc, 'og:image') || '';
 
 	const siteName = getMetaContent(doc, 'og:site_name')
+		|| article?.siteName
 		|| new URL(url).hostname
 		|| '';
 
 	const publishedDate = getMetaContent(doc, 'article:published_time')
 		|| getMetaContent(doc, 'date')
+		|| article?.publishedTime
 		|| '';
 
-	const contentElement = extractMainContent(doc);
+	const contentElement = article
+		? new DOMParser().parseFromString(article.content, 'text/html').body
+		: extractMainContent(doc);
 	const content = htmlToMarkdown(contentElement);
 
 	return {
@@ -132,6 +159,40 @@ function resolveUrl(href: string, baseUrl: string): string {
 		return new URL(href, baseUrl).href;
 	} catch {
 		return href;
+	}
+}
+
+interface ReadableArticle {
+	title: string;
+	content: string;
+	byline: string;
+	excerpt: string;
+	siteName: string;
+	publishedTime: string;
+}
+
+// Run Mozilla Readability (the engine behind Firefox Reader Mode) for
+// high-quality article extraction. Returns null when the page isn't
+// article-like, in which case we fall back to the selector heuristics.
+function runReadability(doc: Document, url: string): ReadableArticle | null {
+	try {
+		// Readability mutates the document, so work on a clone
+		const clone = doc.cloneNode(true) as Document;
+		const article = new Readability(clone, { charThreshold: 100 }).parse();
+		if (!article?.content || (article.textContent?.trim().length ?? 0) < 100) {
+			return null;
+		}
+		return {
+			title: article.title ?? '',
+			content: article.content,
+			byline: article.byline ?? '',
+			excerpt: article.excerpt ?? '',
+			siteName: article.siteName ?? '',
+			publishedTime: article.publishedTime ?? '',
+		};
+	} catch (err) {
+		console.warn('Web Clipper: Readability failed, using fallback extraction', err, url);
+		return null;
 	}
 }
 

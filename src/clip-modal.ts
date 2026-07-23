@@ -16,6 +16,7 @@ import {
 import { ClipTemplate, ClippedPage, WebClipperSettings } from './types';
 import { applyTemplate, generateNoteContent, findMatchingTemplate } from './template';
 import { saveSnapshots } from './snapshot';
+import { findExistingClip } from './duplicates';
 
 export class ClipModal extends Modal {
 	private page: ClippedPage;
@@ -67,6 +68,9 @@ export class ClipModal extends Modal {
 		// Header with URL
 		this.renderHeader(contentEl);
 
+		// Warn if this URL was already clipped
+		this.renderDuplicateWarning(contentEl);
+
 		// Template selector
 		this.renderTemplateSelector(contentEl);
 
@@ -95,6 +99,22 @@ export class ClipModal extends Modal {
 			href: this.page.url,
 		});
 		urlEl.addEventListener('click', (e) => e.preventDefault());
+	}
+
+	private renderDuplicateWarning(container: HTMLElement) {
+		const existing = findExistingClip(this.app, this.page.url);
+		if (!existing) return;
+
+		const banner = container.createDiv({ cls: 'web-clipper-duplicate-warning' });
+		banner.createEl('span', {
+			text: `This URL is already clipped: ${existing.path}`,
+		});
+		const openBtn = banner.createEl('button', { text: 'Open existing' });
+		openBtn.addEventListener('click', async () => {
+			const leaf = this.app.workspace.getLeaf(false);
+			await leaf.openFile(existing);
+			this.close();
+		});
 	}
 
 	private renderTemplateSelector(container: HTMLElement) {

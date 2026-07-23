@@ -248,3 +248,26 @@
 .is-mobile .web-clipper-template-grid {
 	grid-template-columns: 1fr;
 }
+
+/* Duplicate clip warning banner */
+.web-clipper-duplicate-warning {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: var(--size-4-2);
+	padding: var(--size-4-2) var(--size-4-3);
+	margin-bottom: var(--size-4-3);
+	border: var(--border-width) solid var(--color-yellow);
+	border-radius: var(--radius-m);
+	background: var(--background-secondary);
+	color: var(--text-normal);
+	font-size: var(--font-ui-small);
+}
+
+.web-clipper-duplicate-warning span {
+	overflow-wrap: anywhere;
+}
+
+.web-clipper-duplicate-warning button {
+	flex-shrink: 0;
+}
