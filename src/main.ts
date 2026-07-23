@@ -1,22 +1,36 @@
-import { App, Menu, MenuItem, Modal, Notice, Plugin, Setting, normalizePath } from 'obsidian';
-import { DEFAULT_SETTINGS, WebClipperSettings } from './types';
+import { Menu, MenuItem, Notice, Plugin } from 'obsidian';
+import { ClippedPage, DEFAULT_SETTINGS, WebClipperSettings } from './types';
 import { fetchAndParsePage } from './parser';
 import { ClipModal } from './clip-modal';
 import { WebClipperSettingTab } from './settings-tab';
-import { applyTemplate, findMatchingTemplate, generateNoteContent } from './template';
-import { saveSnapshots } from './snapshot';
-import { FetchError } from './fetch-utils';
+import { applyTemplate, findMatchingTemplate } from './template';
+import { extractUrl, FetchError } from './fetch-utils';
 import { findExistingClip } from './duplicates';
-
-const MAX_QUEUE_ATTEMPTS = 5;
+import { saveClippedNote } from './note-writer';
+import { openInActiveLeaf } from './vault-utils';
+import { ClipQueue } from './clip-queue';
+import { ManualUrlModal } from './manual-url-modal';
+import { ConfirmModal } from './confirm-modal';
 
 export default class WebClipperPlugin extends Plugin {
 	settings: WebClipperSettings = DEFAULT_SETTINGS;
+	queue: ClipQueue = new ClipQueue(this, (url) => this.clipDirect(url));
 
 	async onload() {
 		await this.loadSettings();
 
-		// === Mobile Share Sheet Integration ===
+		this.registerShareMenus();
+		this.registerProtocolHandlers();
+		this.registerCommands();
+		this.registerQueueTriggers();
+
+		this.addRibbonIcon('scissors', 'Web Clipper', () => this.clipFromClipboard(true));
+		this.addSettingTab(new WebClipperSettingTab(this.app, this));
+	}
+
+	// === Entry points ===
+
+	private registerShareMenus() {
 		// Hook into Obsidian's internal 'receive-text-menu' event.
 		// This fires when the user shares text/URL to Obsidian from another app
 		// on mobile (iOS/Android share sheet). Obsidian presents a menu, and we
@@ -58,8 +72,9 @@ export default class WebClipperPlugin extends Plugin {
 				}
 			}),
 		);
+	}
 
-		// === Protocol Handlers (alternative entry points) ===
+	private registerProtocolHandlers() {
 		// obsidian://web-clipper?url=...
 		this.registerObsidianProtocolHandler('web-clipper', async (params) => {
 			const url = params.url;
@@ -72,104 +87,100 @@ export default class WebClipperPlugin extends Plugin {
 
 		// obsidian://clip?url=... (or ?text=...)
 		this.registerObsidianProtocolHandler('clip', async (params) => {
-			const url = params.url || params.text || params.title || '';
-			const extracted = extractUrl(url);
+			const shared = params.url || params.text || params.title || '';
+			const extracted = extractUrl(shared);
 			if (!extracted) {
 				new Notice('Web Clipper: Could not find a URL in shared content');
 				return;
 			}
 			await this.clipUrl(extracted);
 		});
+	}
 
-		// === Commands ===
-		// Add command for clipping current clipboard URL
+	private registerCommands() {
 		this.addCommand({
 			id: 'clip-url-from-clipboard',
 			name: 'Clip URL from clipboard',
-			callback: async () => {
-				try {
-					const text = await navigator.clipboard.readText();
-					const url = extractUrl(text);
-					if (url) {
-						await this.clipUrl(url);
-					} else {
-						new Notice('No URL found in clipboard');
-					}
-				} catch {
-					new Notice('Could not read clipboard');
-				}
-			},
+			callback: () => this.clipFromClipboard(false),
 		});
 
-		// Add command to manually enter a URL
 		this.addCommand({
 			id: 'clip-url-manual',
 			name: 'Clip URL...',
-			callback: () => {
-				const modal = new ManualUrlModal(this.app, async (url: string) => {
-					if (url) await this.clipUrl(url);
-				});
-				modal.open();
-			},
+			callback: () => this.openManualUrlModal(),
 		});
 
-		// Add ribbon icon
-		this.addRibbonIcon('scissors', 'Web Clipper', async () => {
-			try {
-				const text = await navigator.clipboard.readText();
-				const url = extractUrl(text);
-				if (url) {
-					await this.clipUrl(url);
-				} else {
-					new Notice('No URL found in clipboard. Copy a URL first.');
-				}
-			} catch {
-				// Clipboard not available — open manual input
-				const modal = new ManualUrlModal(this.app, async (url: string) => {
-					if (url) await this.clipUrl(url);
-				});
-				modal.open();
-			}
-		});
-
-		// Add command to retry queued clips
 		this.addCommand({
 			id: 'retry-queued-clips',
 			name: 'Retry queued clips',
 			callback: async () => {
-				if (this.settings.clipQueue.length === 0) {
+				if (this.queue.size === 0) {
 					new Notice('Web Clipper: No queued clips');
 					return;
 				}
-				await this.processClipQueue();
+				await this.queue.process();
 			},
 		});
 
-		// Add command to clear the clip queue
 		this.addCommand({
 			id: 'clear-clip-queue',
 			name: 'Clear clip queue',
-			callback: async () => {
-				const count = this.settings.clipQueue.length;
-				this.settings.clipQueue = [];
-				await this.saveSettings();
-				new Notice(`Web Clipper: Cleared ${count} queued clip(s)`);
+			callback: () => {
+				if (this.queue.size === 0) {
+					new Notice('Web Clipper: No queued clips');
+					return;
+				}
+				new ConfirmModal(this.app, {
+					title: 'Clear clip queue',
+					message: `Discard ${this.queue.size} queued clip(s)? They will not be retried.`,
+					ctaText: 'Clear queue',
+					destructive: true,
+					onConfirm: async () => {
+						await this.queue.clear();
+						new Notice('Web Clipper: Clip queue cleared');
+					},
+				}).open();
 			},
 		});
+	}
 
+	private registerQueueTriggers() {
 		// Retry queued clips when connectivity returns...
 		this.registerDomEvent(window, 'online', () => {
-			void this.processClipQueue();
+			void this.queue.process();
 		});
 
 		// ...and once on startup, after the vault is ready
 		this.app.workspace.onLayoutReady(() => {
-			void this.processClipQueue();
+			void this.queue.process();
 		});
-
-		// Add settings tab
-		this.addSettingTab(new WebClipperSettingTab(this.app, this));
 	}
+
+	private async clipFromClipboard(fallbackToManual: boolean) {
+		try {
+			const text = await navigator.clipboard.readText();
+			const url = extractUrl(text);
+			if (url) {
+				await this.clipUrl(url);
+			} else {
+				new Notice('No URL found in clipboard. Copy a URL first.');
+			}
+		} catch {
+			if (fallbackToManual) {
+				this.openManualUrlModal();
+			} else {
+				new Notice('Could not read clipboard');
+			}
+		}
+	}
+
+	private openManualUrlModal() {
+		new ManualUrlModal(this.app, async (url: string) => {
+			if (url) await this.clipUrl(url);
+		}).open();
+	}
+
+	// === Clipping pipeline ===
 
 	async clipUrl(url: string) {
 		try {
@@ -177,23 +188,14 @@ export default class WebClipperPlugin extends Plugin {
 			const page = await fetchAndParsePage(url);
 
 			if (this.settings.previewBeforeSave) {
-				const modal = new ClipModal(
-					this.app,
-					page,
-					this.settings,
-					async (settings: WebClipperSettings) => {
-						this.settings = settings;
-						await this.saveSettings();
-					}
-				);
-				modal.open();
+				new ClipModal(this.app, page, this.settings).open();
 			} else {
 				await this.quickSave(page);
 			}
 		} catch (err) {
 			console.error('Web Clipper error:', err);
 			if (err instanceof FetchError && err.retryable) {
-				await this.enqueueClip(url, err.message);
+				await this.queue.add(url, err.message);
 				new Notice(`Web Clipper: ${err.message} Clip queued for retry.`);
 			} else {
 				new Notice(`Web Clipper: Failed to fetch page — ${(err as Error).message}`);
@@ -201,65 +203,19 @@ export default class WebClipperPlugin extends Plugin {
 		}
 	}
 
-	private async enqueueClip(url: string, error: string) {
-		const existing = this.settings.clipQueue.find(q => q.url === url);
-		if (existing) {
-			existing.lastError = error;
-		} else {
-			this.settings.clipQueue.push({
-				url,
-				addedAt: new Date().toISOString(),
-				attempts: 0,
-				lastError: error,
-			});
-		}
-		await this.saveSettings();
+	/** Fetch and quick-save without queueing — used for queued retries. */
+	private async clipDirect(url: string) {
+		const page = await fetchAndParsePage(url);
+		await this.quickSave(page);
 	}
 
-	/**
-	 * Retry every queued clip. Successful and permanently-failed entries are
-	 * removed; retryable failures stay queued until MAX_QUEUE_ATTEMPTS.
-	 * Queued clips are always saved directly (no preview modal), since
-	 * retries happen in the background.
-	 */
-	async processClipQueue() {
-		if (this.settings.clipQueue.length === 0) return;
-
-		const queue = [...this.settings.clipQueue];
-		let saved = 0;
-
-		for (const item of queue) {
-			try {
-				const page = await fetchAndParsePage(item.url);
-				await this.quickSave(page);
-				this.settings.clipQueue = this.settings.clipQueue.filter(q => q.url !== item.url);
-				saved++;
-			} catch (err) {
-				item.attempts++;
-				item.lastError = (err as Error).message;
-				const retryable = err instanceof FetchError && err.retryable;
-				if (!retryable || item.attempts >= MAX_QUEUE_ATTEMPTS) {
-					this.settings.clipQueue = this.settings.clipQueue.filter(q => q.url !== item.url);
-					new Notice(`Web Clipper: Giving up on queued clip ${item.url} — ${item.lastError}`);
-				}
-			}
-		}
-
-		await this.saveSettings();
-
-		if (saved > 0) {
-			new Notice(`Web Clipper: Saved ${saved} queued clip(s)`);
-		}
-	}
-
-	private async quickSave(page: import('./types').ClippedPage) {
+	private async quickSave(page: ClippedPage) {
 		// Skip pages that were already clipped; open the existing note instead
 		const existing = findExistingClip(this.app, page.url);
 		if (existing) {
 			new Notice(`Web Clipper: Already clipped — ${existing.basename}`);
 			if (this.settings.openNoteAfterSave) {
-				const leaf = this.app.workspace.getLeaf(false);
-				await leaf.openFile(existing);
+				await openInActiveLeaf(this.app, existing);
 			}
 			return;
 		}
@@ -270,38 +226,16 @@ export default class WebClipperPlugin extends Plugin {
 			this.settings.defaultTemplateId
 		);
 		const applied = applyTemplate(template, page);
-		const folder = template.folder || this.settings.defaultFolder;
-		const content = generateNoteContent(applied.frontmatter, applied.body);
 
-		const folderPath = normalizePath(folder);
-		const filePath = normalizePath(`${folderPath}/${applied.filename}.md`);
-
-		// Ensure folder exists
-		if (!this.app.vault.getAbstractFileByPath(folderPath)) {
-			await this.app.vault.createFolder(folderPath);
-		}
-
-		// Check for existing file and make unique name
-		let finalPath = filePath;
-		let counter = 1;
-		while (this.app.vault.getAbstractFileByPath(finalPath)) {
-			finalPath = normalizePath(`${folderPath}/${applied.filename} ${counter}.md`);
-			counter++;
-		}
-
-		const file = await this.app.vault.create(finalPath, content);
-
-		await saveSnapshots(this.app, this.settings, page, folderPath, file.basename);
-
-		if (this.settings.showNotification) {
-			new Notice(`Clipped: ${file.basename}`);
-		}
-
-		if (this.settings.openNoteAfterSave) {
-			const leaf = this.app.workspace.getLeaf(false);
-			await leaf.openFile(file);
-		}
+		await saveClippedNote(this.app, this.settings, page, {
+			folder: template.folder || this.settings.defaultFolder,
+			filename: applied.filename,
+			frontmatter: applied.frontmatter,
+			body: applied.body,
+		});
 	}
+
+	// === Settings ===
 
 	async loadSettings() {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
@@ -313,64 +247,5 @@ export default class WebClipperPlugin extends Plugin {
 
 	async saveSettings() {
 		await this.saveData(this.settings);
-	}
-}
-
-function extractUrl(text: string): string | null {
-	if (!text) return null;
-	const urlRegex = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
-	const match = text.match(urlRegex);
-	return match ? match[0] : null;
-}
-
-class ManualUrlModal extends Modal {
-	private onSubmit: (url: string) => void;
-	private urlValue = '';
-
-	constructor(app: App, onSubmit: (url: string) => void) {
-		super(app);
-		this.onSubmit = onSubmit;
-	}
-
-	onOpen() {
-		const { contentEl, titleEl } = this;
-		titleEl.setText('Clip URL');
-
-		new Setting(contentEl)
-			.setName('URL')
-			.setDesc('Enter a URL to clip')
-			.addText((text) => {
-				text.setPlaceholder('https://example.com/article');
-				text.onChange((value: string) => {
-					this.urlValue = value;
-				});
-				text.inputEl.addEventListener('keydown', (e: KeyboardEvent) => {
-					if (e.key === 'Enter') {
-						e.preventDefault();
-						this.submit();
-					}
-				});
-				// Focus the input after the modal renders
-				setTimeout(() => text.inputEl.focus(), 10);
-			});
-
-		new Setting(contentEl)
-			.addButton((btn) => {
-				btn.setButtonText('Clip');
-				btn.setCta();
-				btn.onClick(() => this.submit());
-			});
-	}
-
-	private submit() {
-		const url = this.urlValue.trim();
-		if (url) {
-			this.onSubmit(url);
-			this.close();
-		}
-	}
-
-	onClose() {
-		this.contentEl.empty();
 	}
 }

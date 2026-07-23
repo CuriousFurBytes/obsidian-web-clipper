@@ -1,5 +1,6 @@
-import { App, Notice, Platform, normalizePath } from 'obsidian';
+import { App, Notice, Platform } from 'obsidian';
 import { ClippedPage, WebClipperSettings } from './types';
+import { uniquePath } from './vault-utils';
 
 /**
  * Save the enabled snapshots (preserved HTML and/or PDF) alongside a clipped
@@ -123,21 +124,6 @@ function getElectronRemote(): any {
 	} catch {
 		return null;
 	}
-}
-
-function uniquePath(
-	app: App,
-	folderPath: string,
-	basename: string,
-	ext: string
-): string {
-	let path = normalizePath(`${folderPath}/${basename}.${ext}`);
-	let counter = 1;
-	while (app.vault.getAbstractFileByPath(path)) {
-		path = normalizePath(`${folderPath}/${basename} ${counter}.${ext}`);
-		counter++;
-	}
-	return path;
 }
 
 function toArrayBuffer(data: Uint8Array): ArrayBuffer {

@@ -38,7 +38,6 @@ export interface WebClipperSettings {
 	defaultTemplateId: string;
 	showNotification: boolean;
 	extendShareMenu: boolean;
-	showPreview: boolean;
 	previewBeforeSave: boolean;
 	openNoteAfterSave: boolean;
 	saveHtmlSnapshot: boolean;
@@ -69,7 +68,6 @@ export const DEFAULT_SETTINGS: WebClipperSettings = {
 	defaultTemplateId: 'default',
 	showNotification: true,
 	extendShareMenu: true,
-	showPreview: true,
 	previewBeforeSave: true,
 	openNoteAfterSave: true,
 	saveHtmlSnapshot: false,

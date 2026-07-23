@@ -1,5 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { getCharsetFromContentType, getCharsetFromHtml, httpErrorMessage } from '../fetch-utils';
+import {
+	extractUrl,
+	getCharsetFromContentType,
+	getCharsetFromHtml,
+	httpErrorMessage,
+} from '../fetch-utils';
+
+describe('extractUrl', () => {
+	it('finds the first URL in shared text', () => {
+		expect(extractUrl('Check this out: https://example.com/a?x=1 great read')).toBe(
+			'https://example.com/a?x=1'
+		);
+		expect(extractUrl('http://example.com')).toBe('http://example.com');
+	});
+
+	it('returns null when there is no URL', () => {
+		expect(extractUrl('just some text')).toBeNull();
+		expect(extractUrl('')).toBeNull();
+	});
+});
 
 describe('getCharsetFromContentType', () => {
 	it('extracts charset from a content-type header', () => {

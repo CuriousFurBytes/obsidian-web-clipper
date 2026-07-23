@@ -48,6 +48,13 @@ export function httpErrorMessage(status: number): string {
 	}
 }
 
+/** Extract the first http(s) URL from a blob of shared text, if any. */
+export function extractUrl(text: string): string | null {
+	if (!text) return null;
+	const match = text.match(/https?:\/\/[^\s<>"{}|\\^`[\]]+/i);
+	return match ? match[0] : null;
+}
+
 export function getCharsetFromContentType(contentType: string): string {
 	const match = contentType?.match(/charset\s*=\s*["']?([\w-]+)/i);
 	return match ? match[1] : '';

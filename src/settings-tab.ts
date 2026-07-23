@@ -8,10 +8,21 @@ import {
 	TextAreaComponent,
 	ButtonComponent,
 } from 'obsidian';
-import { ClipTemplate, TemplateProperty, WebClipperSettings, DEFAULT_TEMPLATE } from './types';
+import {
+	ClipTemplate,
+	WebClipperSettings,
+	DEFAULT_TEMPLATE,
+	TEMPLATE_VARIABLES,
+} from './types';
 import { generateTemplateId } from './template';
 import { importOwcTemplates } from './template-import';
+import { ConfirmModal } from './confirm-modal';
 import type WebClipperPlugin from './main';
+
+/** Keys of settings whose value is a boolean (usable with a toggle). */
+type BooleanSettingKey = {
+	[K in keyof WebClipperSettings]: WebClipperSettings[K] extends boolean ? K : never;
+}[keyof WebClipperSettings];
 
 export class WebClipperSettingTab extends PluginSettingTab {
 	plugin: WebClipperPlugin;
@@ -25,9 +36,32 @@ export class WebClipperSettingTab extends PluginSettingTab {
 		const { containerEl } = this;
 		containerEl.empty();
 
-		containerEl.createEl('h2', { text: 'Web Clipper Settings' });
+		this.renderGeneralSettings(containerEl);
+		this.renderBehaviorSettings(containerEl);
+		this.renderSnapshotSettings(containerEl);
+		this.renderQueueSection(containerEl);
+		this.renderTemplateSection(containerEl);
+	}
 
-		// Default folder
+	private addToggle(
+		container: HTMLElement,
+		name: string,
+		desc: string,
+		key: BooleanSettingKey
+	) {
+		new Setting(container)
+			.setName(name)
+			.setDesc(desc)
+			.addToggle((toggle) => {
+				toggle.setValue(this.plugin.settings[key]);
+				toggle.onChange(async (value: boolean) => {
+					this.plugin.settings[key] = value;
+					await this.plugin.saveSettings();
+				});
+			});
+	}
+
+	private renderGeneralSettings(containerEl: HTMLElement) {
 		new Setting(containerEl)
 			.setName('Default folder')
 			.setDesc('Default folder for clipped notes when no template folder is set')
@@ -40,7 +74,6 @@ export class WebClipperSettingTab extends PluginSettingTab {
 				});
 			});
 
-		// Default template
 		new Setting(containerEl)
 			.setName('Default template')
 			.setDesc('Template used when no URL pattern matches')
@@ -54,104 +87,100 @@ export class WebClipperSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				});
 			});
+	}
 
-		// Extend share menu (mobile)
-		new Setting(containerEl)
-			.setName('Extend share menu')
-			.setDesc('Add a "Clip to new note" button to the mobile share sheet. Requires restart.')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.extendShareMenu);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.extendShareMenu = value;
-					await this.plugin.saveSettings();
-				});
-			});
+	private renderBehaviorSettings(containerEl: HTMLElement) {
+		new Setting(containerEl).setName('Behavior').setHeading();
 
-		// Show notification
-		new Setting(containerEl)
-			.setName('Show notification')
-			.setDesc('Show a notification after saving a clip')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.showNotification);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.showNotification = value;
-					await this.plugin.saveSettings();
-				});
-			});
+		this.addToggle(
+			containerEl,
+			'Extend share menu',
+			'Add a "Clip to new note" button to the mobile share sheet. Requires restart.',
+			'extendShareMenu'
+		);
+		this.addToggle(
+			containerEl,
+			'Preview before saving',
+			'Show a preview modal to review and edit clippings before saving. When off, clippings are saved straight to the default (or template) folder.',
+			'previewBeforeSave'
+		);
+		this.addToggle(
+			containerEl,
+			'Show notification',
+			'Show a notification after saving a clip',
+			'showNotification'
+		);
+		this.addToggle(
+			containerEl,
+			'Open note after saving',
+			'Automatically open the clipped note after saving. When off, the current note stays open.',
+			'openNoteAfterSave'
+		);
+	}
 
-		// Preview before save
-		new Setting(containerEl)
-			.setName('Preview before saving')
-			.setDesc('Show a preview modal to review and edit clippings before saving. When off, clippings are saved immediately.')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.previewBeforeSave);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.previewBeforeSave = value;
-					await this.plugin.saveSettings();
-				});
-			});
+	private renderSnapshotSettings(containerEl: HTMLElement) {
+		new Setting(containerEl).setName('Snapshots').setHeading();
 
-		// Show preview
-		new Setting(containerEl)
-			.setName('Show preview')
-			.setDesc('Show a rendered preview of the note before saving')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.showPreview);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.showPreview = value;
-					await this.plugin.saveSettings();
-				});
-			});
+		this.addToggle(
+			containerEl,
+			'Save HTML snapshot',
+			'Also save the original page HTML next to the clipped note, preserving it for historic reference.',
+			'saveHtmlSnapshot'
+		);
+		this.addToggle(
+			containerEl,
+			'Save PDF snapshot',
+			'Also render the page to a PDF next to the clipped note. Desktop only — skipped on mobile.',
+			'savePdfSnapshot'
+		);
+	}
 
-		// Open note after save
-		new Setting(containerEl)
-			.setName('Open note after saving')
-			.setDesc('Automatically open the clipped note after saving. When off, the current note stays open.')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.openNoteAfterSave);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.openNoteAfterSave = value;
-					await this.plugin.saveSettings();
-				});
-			});
+	private renderQueueSection(containerEl: HTMLElement) {
+		const count = this.plugin.queue.size;
+		if (count === 0) return;
 
-		// Snapshots section
-		containerEl.createEl('h3', { text: 'Snapshots' });
+		new Setting(containerEl).setName('Clip queue').setHeading();
 
 		new Setting(containerEl)
-			.setName('Save HTML snapshot')
-			.setDesc('Also save the original page HTML next to the clipped note, preserving it for historic reference.')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.saveHtmlSnapshot);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.saveHtmlSnapshot = value;
-					await this.plugin.saveSettings();
+			.setName(count === 1 ? '1 clip waiting to retry' : `${count} clips waiting to retry`)
+			.setDesc('Clips that failed for temporary reasons (offline, rate limits, server errors) are retried automatically when you come back online.')
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText('Retry now');
+				btn.setCta();
+				btn.onClick(async () => {
+					await this.plugin.queue.process();
+					this.display();
+				});
+			})
+			.addButton((btn: ButtonComponent) => {
+				btn.setButtonText('Clear queue');
+				btn.setWarning();
+				btn.onClick(() => {
+					new ConfirmModal(this.app, {
+						title: 'Clear clip queue',
+						message: `Discard ${count} queued clip(s)? They will not be retried.`,
+						ctaText: 'Clear queue',
+						destructive: true,
+						onConfirm: async () => {
+							await this.plugin.queue.clear();
+							this.display();
+						},
+					}).open();
 				});
 			});
+	}
 
-		new Setting(containerEl)
-			.setName('Save PDF snapshot')
-			.setDesc('Also render the page to a PDF next to the clipped note. Desktop only — skipped on mobile.')
-			.addToggle((toggle) => {
-				toggle.setValue(this.plugin.settings.savePdfSnapshot);
-				toggle.onChange(async (value: boolean) => {
-					this.plugin.settings.savePdfSnapshot = value;
-					await this.plugin.saveSettings();
-				});
-			});
-
-		// Templates section
-		containerEl.createEl('h3', { text: 'Templates' });
+	private renderTemplateSection(containerEl: HTMLElement) {
+		new Setting(containerEl).setName('Templates').setHeading();
 
 		const templateDesc = containerEl.createEl('p', {
 			cls: 'setting-item-description',
 		});
-		templateDesc.innerHTML = `
-			Templates define how clipped pages are formatted. Use <code>{{variable}}</code> placeholders.<br>
-			Available variables: <code>{{title}}</code>, <code>{{url}}</code>, <code>{{author}}</code>,
-			<code>{{description}}</code>, <code>{{ogImage}}</code>, <code>{{siteName}}</code>,
-			<code>{{publishedDate}}</code>, <code>{{content}}</code>, <code>{{date}}</code>, <code>{{time}}</code>
-		`;
+		templateDesc.appendText('Templates define how clipped pages are formatted. Available variables: ');
+		TEMPLATE_VARIABLES.forEach((variable, i) => {
+			if (i > 0) templateDesc.appendText(', ');
+			templateDesc.createEl('code', { text: `{{${variable}}}` });
+		});
 
 		// Add template / Import buttons
 		const templateActions = new Setting(containerEl);
@@ -226,39 +255,29 @@ export class WebClipperSettingTab extends PluginSettingTab {
 
 		// Card details
 		const details = card.createDiv({ cls: 'web-clipper-card-details' });
+		this.renderCardRow(details, 'Folder:', template.folder || this.plugin.settings.defaultFolder);
+		this.renderCardRow(details, 'Filename:', template.filenameTemplate || '{{title}}', true);
 
-		// Folder
-		const folder = template.folder || this.plugin.settings.defaultFolder;
-		const folderRow = details.createDiv({ cls: 'web-clipper-card-row' });
-		folderRow.createEl('span', { text: 'Folder:', cls: 'web-clipper-card-label' });
-		folderRow.createEl('span', { text: folder, cls: 'web-clipper-card-value' });
-
-		// Filename template
-		const fnRow = details.createDiv({ cls: 'web-clipper-card-row' });
-		fnRow.createEl('span', { text: 'Filename:', cls: 'web-clipper-card-label' });
-		fnRow.createEl('span', {
-			text: template.filenameTemplate || '{{title}}',
-			cls: 'web-clipper-card-value web-clipper-card-mono',
-		});
-
-		// URL patterns count
 		const patternCount = template.urlPatterns.filter(p => p.trim()).length;
 		if (patternCount > 0) {
-			const patRow = details.createDiv({ cls: 'web-clipper-card-row' });
-			patRow.createEl('span', { text: 'URL patterns:', cls: 'web-clipper-card-label' });
-			patRow.createEl('span', {
-				text: `${patternCount}`,
-				cls: 'web-clipper-card-value',
-			});
+			this.renderCardRow(details, 'URL patterns:', `${patternCount}`);
 		}
+		this.renderCardRow(details, 'Properties:', `${template.properties.length}`);
+	}
 
-		// Properties count
-		const propCount = template.properties.length;
-		const propRow = details.createDiv({ cls: 'web-clipper-card-row' });
-		propRow.createEl('span', { text: 'Properties:', cls: 'web-clipper-card-label' });
-		propRow.createEl('span', {
-			text: `${propCount}`,
-			cls: 'web-clipper-card-value',
+	private renderCardRow(
+		container: HTMLElement,
+		label: string,
+		value: string,
+		mono = false
+	) {
+		const row = container.createDiv({ cls: 'web-clipper-card-row' });
+		row.createEl('span', { text: label, cls: 'web-clipper-card-label' });
+		row.createEl('span', {
+			text: value,
+			cls: mono
+				? 'web-clipper-card-value web-clipper-card-mono'
+				: 'web-clipper-card-value',
 		});
 	}
 }
@@ -348,9 +367,7 @@ class TemplateEditModal extends Modal {
 			btn.onClick(async () => {
 				template.properties.push({ name: 'new_property', value: '' });
 				await this.plugin.saveSettings();
-				// Re-render modal
-				contentEl.empty();
-				this.onOpen();
+				this.rerender();
 			});
 		});
 
@@ -379,17 +396,27 @@ class TemplateEditModal extends Modal {
 				.addButton((btn: ButtonComponent) => {
 					btn.setButtonText('Delete Template');
 					btn.setWarning();
-					btn.onClick(async () => {
-						this.plugin.settings.templates.splice(this.index, 1);
-						if (this.plugin.settings.defaultTemplateId === template.id) {
-							this.plugin.settings.defaultTemplateId =
-								this.plugin.settings.templates[0]?.id || 'default';
-						}
-						await this.plugin.saveSettings();
-						this.close();
-					});
+					btn.onClick(() => this.confirmDelete(template));
 				});
 		}
+	}
+
+	private confirmDelete(template: ClipTemplate) {
+		new ConfirmModal(this.app, {
+			title: 'Delete template',
+			message: `Delete the template "${template.name}"? This cannot be undone.`,
+			ctaText: 'Delete',
+			destructive: true,
+			onConfirm: async () => {
+				this.plugin.settings.templates.splice(this.index, 1);
+				if (this.plugin.settings.defaultTemplateId === template.id) {
+					this.plugin.settings.defaultTemplateId =
+						this.plugin.settings.templates[0]?.id || 'default';
+				}
+				await this.plugin.saveSettings();
+				this.close();
+			},
+		}).open();
 	}
 
 	private renderProperty(
@@ -424,11 +451,14 @@ class TemplateEditModal extends Modal {
 			btn.onClick(async () => {
 				template.properties.splice(propIndex, 1);
 				await this.plugin.saveSettings();
-				// Re-render modal
-				this.contentEl.empty();
-				this.onOpen();
+				this.rerender();
 			});
 		});
+	}
+
+	private rerender() {
+		this.contentEl.empty();
+		this.onOpen();
 	}
 
 	onClose() {

@@ -6,8 +6,7 @@ import {
 	Setting,
 	Notice,
 	TFolder,
-	ToggleComponent,
-	normalizePath,
+	setIcon,
 	DropdownComponent,
 	TextComponent,
 	TextAreaComponent,
@@ -15,8 +14,9 @@ import {
 } from 'obsidian';
 import { ClipTemplate, ClippedPage, WebClipperSettings } from './types';
 import { applyTemplate, generateNoteContent, findMatchingTemplate } from './template';
-import { saveSnapshots } from './snapshot';
 import { findExistingClip } from './duplicates';
+import { saveClippedNote } from './note-writer';
+import { openInActiveLeaf } from './vault-utils';
 
 export class ClipModal extends Modal {
 	private page: ClippedPage;
@@ -26,7 +26,6 @@ export class ClipModal extends Modal {
 	private filename: string;
 	private frontmatter: Record<string, string>;
 	private bodyContent: string;
-	private onSave: (settings: WebClipperSettings) => void;
 
 	// UI components for live updates
 	private folderInput: TextComponent | null = null;
@@ -34,28 +33,25 @@ export class ClipModal extends Modal {
 	private propertiesContainer: HTMLElement | null = null;
 	private bodyArea: TextAreaComponent | null = null;
 
-	constructor(
-		app: App,
-		page: ClippedPage,
-		settings: WebClipperSettings,
-		onSave: (settings: WebClipperSettings) => void
-	) {
+	constructor(app: App, page: ClippedPage, settings: WebClipperSettings) {
 		super(app);
 		this.page = page;
 		this.settings = settings;
-		this.onSave = onSave;
 
 		this.selectedTemplate = findMatchingTemplate(
 			page.url,
 			settings.templates,
 			settings.defaultTemplateId
 		);
+		this.applySelectedTemplate();
+	}
 
-		const applied = applyTemplate(this.selectedTemplate, page);
+	private applySelectedTemplate() {
+		const applied = applyTemplate(this.selectedTemplate, this.page);
 		this.filename = applied.filename;
 		this.frontmatter = applied.frontmatter;
 		this.bodyContent = applied.body;
-		this.folder = this.selectedTemplate.folder || settings.defaultFolder;
+		this.folder = this.selectedTemplate.folder || this.settings.defaultFolder;
 	}
 
 	onOpen() {
@@ -65,35 +61,39 @@ export class ClipModal extends Modal {
 
 		titleEl.setText('Web Clipper');
 
-		// Header with URL
 		this.renderHeader(contentEl);
-
-		// Warn if this URL was already clipped
 		this.renderDuplicateWarning(contentEl);
-
-		// Template selector
 		this.renderTemplateSelector(contentEl);
-
-		// Folder + filename
 		this.renderFileSettings(contentEl);
-
-		// Properties
 		this.renderProperties(contentEl);
-
-		// Body content
 		this.renderBody(contentEl);
-
-		// Actions: Review & Save / Cancel
 		this.renderActions(contentEl);
 	}
 
 	private renderHeader(container: HTMLElement) {
 		const header = container.createDiv({ cls: 'web-clipper-header' });
-		header.createEl('div', {
+
+		if (this.page.ogImage) {
+			const thumb = header.createDiv({ cls: 'web-clipper-thumb' });
+			const img = thumb.createEl('img', {
+				attr: { src: this.page.ogImage, alt: '' },
+			});
+			// Drop the thumbnail cleanly if the image can't be loaded
+			img.addEventListener('error', () => thumb.remove());
+		}
+
+		const meta = header.createDiv({ cls: 'web-clipper-header-meta' });
+		if (this.page.siteName) {
+			meta.createEl('span', {
+				text: this.page.siteName,
+				cls: 'web-clipper-site-chip',
+			});
+		}
+		meta.createEl('div', {
 			text: this.page.title || 'Untitled',
 			cls: 'web-clipper-page-title',
 		});
-		const urlEl = header.createEl('a', {
+		const urlEl = meta.createEl('a', {
 			text: this.page.url,
 			cls: 'web-clipper-url',
 			href: this.page.url,
@@ -106,13 +106,15 @@ export class ClipModal extends Modal {
 		if (!existing) return;
 
 		const banner = container.createDiv({ cls: 'web-clipper-duplicate-warning' });
+		const icon = banner.createSpan({ cls: 'web-clipper-warning-icon' });
+		setIcon(icon, 'alert-triangle');
 		banner.createEl('span', {
 			text: `This URL is already clipped: ${existing.path}`,
+			cls: 'web-clipper-warning-text',
 		});
 		const openBtn = banner.createEl('button', { text: 'Open existing' });
 		openBtn.addEventListener('click', async () => {
-			const leaf = this.app.workspace.getLeaf(false);
-			await leaf.openFile(existing);
+			await openInActiveLeaf(this.app, existing);
 			this.close();
 		});
 	}
@@ -130,11 +132,7 @@ export class ClipModal extends Modal {
 					const template = this.settings.templates.find(t => t.id === value);
 					if (template) {
 						this.selectedTemplate = template;
-						const applied = applyTemplate(template, this.page);
-						this.filename = applied.filename;
-						this.frontmatter = applied.frontmatter;
-						this.bodyContent = applied.body;
-						this.folder = template.folder || this.settings.defaultFolder;
+						this.applySelectedTemplate();
 						this.refreshFields();
 					}
 				});
@@ -188,8 +186,7 @@ export class ClipModal extends Modal {
 		if (!this.propertiesContainer) return;
 		this.propertiesContainer.empty();
 
-		const entries = Object.entries(this.frontmatter);
-		for (const [key, value] of entries) {
+		for (const [key, value] of Object.entries(this.frontmatter)) {
 			new Setting(this.propertiesContainer)
 				.setName(key)
 				.addText((text: TextComponent) => {
@@ -229,17 +226,12 @@ export class ClipModal extends Modal {
 				btn.setButtonText('Review & Save');
 				btn.setCta();
 				btn.onClick(() => {
-					// Open preview/confirmation modal
-					new ClipPreviewModal(
-						this.app,
-						this.page,
-						this.frontmatter,
-						this.bodyContent,
-						this.folder,
-						this.filename,
-						this.settings,
-						this.onSave
-					).open();
+					new ClipPreviewModal(this.app, this.settings, this.page, {
+						frontmatter: this.frontmatter,
+						body: this.bodyContent,
+						folder: this.folder,
+						filename: this.filename,
+					}).open();
 					this.close();
 				});
 			});
@@ -254,8 +246,6 @@ export class ClipModal extends Modal {
 
 	private getFolderSuggestions(): string[] {
 		const folders: string[] = [];
-		const rootFolder = this.app.vault.getRoot();
-
 		const recurse = (folder: TFolder) => {
 			folders.push(folder.path);
 			for (const child of folder.children) {
@@ -264,8 +254,7 @@ export class ClipModal extends Modal {
 				}
 			}
 		};
-
-		recurse(rootFolder);
+		recurse(this.app.vault.getRoot());
 		return folders.filter(f => f !== '/');
 	}
 
@@ -274,34 +263,29 @@ export class ClipModal extends Modal {
 	}
 }
 
+interface ClipDraft {
+	frontmatter: Record<string, string>;
+	body: string;
+	folder: string;
+	filename: string;
+}
+
 class ClipPreviewModal extends Modal {
-	private page: ClippedPage;
-	private frontmatter: Record<string, string>;
-	private bodyContent: string;
-	private folder: string;
-	private filename: string;
 	private settings: WebClipperSettings;
-	private onSave: (settings: WebClipperSettings) => void;
+	private page: ClippedPage;
+	private draft: ClipDraft;
 	private renderComponent: Component;
 
 	constructor(
 		app: App,
-		page: ClippedPage,
-		frontmatter: Record<string, string>,
-		bodyContent: string,
-		folder: string,
-		filename: string,
 		settings: WebClipperSettings,
-		onSave: (settings: WebClipperSettings) => void
+		page: ClippedPage,
+		draft: ClipDraft
 	) {
 		super(app);
-		this.page = page;
-		this.frontmatter = frontmatter;
-		this.bodyContent = bodyContent;
-		this.folder = folder;
-		this.filename = filename;
 		this.settings = settings;
-		this.onSave = onSave;
+		this.page = page;
+		this.draft = draft;
 		this.renderComponent = new Component();
 	}
 
@@ -311,16 +295,18 @@ class ClipPreviewModal extends Modal {
 
 		titleEl.setText('Preview Clipping');
 
-		// File info summary
+		// Destination path chip
 		const info = contentEl.createDiv({ cls: 'web-clipper-preview-info' });
-		info.createEl('div', {
-			text: `${this.folder}/${this.filename}.md`,
-			cls: 'web-clipper-preview-filepath',
+		const pathChip = info.createDiv({ cls: 'web-clipper-preview-filepath' });
+		const folderIcon = pathChip.createSpan({ cls: 'web-clipper-path-icon' });
+		setIcon(folderIcon, 'folder');
+		pathChip.createSpan({
+			text: `${this.draft.folder}/${this.draft.filename}.md`,
 		});
 
 		// Rendered preview
 		const previewContainer = contentEl.createDiv({ cls: 'web-clipper-preview' });
-		const content = generateNoteContent(this.frontmatter, this.bodyContent);
+		const content = generateNoteContent(this.draft.frontmatter, this.draft.body);
 		this.renderComponent.load();
 		MarkdownRenderer.render(
 			this.app,
@@ -346,38 +332,7 @@ class ClipPreviewModal extends Modal {
 
 	private async saveNote() {
 		try {
-			const content = generateNoteContent(this.frontmatter, this.bodyContent);
-			const folderPath = normalizePath(this.folder);
-			const filePath = normalizePath(`${folderPath}/${this.filename}.md`);
-
-			// Ensure folder exists
-			if (!this.app.vault.getAbstractFileByPath(folderPath)) {
-				await this.app.vault.createFolder(folderPath);
-			}
-
-			// Check for existing file and make unique name
-			let finalPath = filePath;
-			let counter = 1;
-			while (this.app.vault.getAbstractFileByPath(finalPath)) {
-				finalPath = normalizePath(
-					`${folderPath}/${this.filename} ${counter}.md`
-				);
-				counter++;
-			}
-
-			const file = await this.app.vault.create(finalPath, content);
-
-			await saveSnapshots(this.app, this.settings, this.page, folderPath, file.basename);
-
-			if (this.settings.showNotification) {
-				new Notice(`Clipped: ${file.basename}`);
-			}
-
-			if (this.settings.openNoteAfterSave) {
-				const leaf = this.app.workspace.getLeaf(false);
-				await leaf.openFile(file);
-			}
-
+			await saveClippedNote(this.app, this.settings, this.page, this.draft);
 			this.close();
 		} catch (err) {
 			new Notice(`Error saving clip: ${(err as Error).message}`);
